@@ -1,4 +1,4 @@
-# BIJPHGR Publication Certificate for OJS
+# OJSCP Publication Certificate for OJS
 
 An [Open Journal Systems](https://pkp.sfu.ca/software/ojs/) **3.5** generic plugin that issues a branded
 **PDF Certificate of Publication** the moment an article becomes publicly available, and e-mails the

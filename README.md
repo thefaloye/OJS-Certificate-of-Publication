@@ -1,228 +1,155 @@
-# BIJPHGR Publication Certificate and Notification Plugin
+# BIJPHGR Publication Certificate for OJS
 
-**Version:** 1.2.0  
-**Platform:** Open Journal Systems (OJS) 3.5  
-**Tested on:** OJS 3.5.0-5  
-**PHP:** 8.2+  
-**Plugin type:** Generic Plugin
+An [Open Journal Systems](https://pkp.sfu.ca/software/ojs/) **3.5** generic plugin that issues a branded
+**PDF Certificate of Publication** the moment an article becomes publicly available, and e-mails the
+corresponding author a secure download link. Each certificate carries a QR code that opens a public
+verification page. Editors manage everything from a built-in dashboard.
 
-The BIJPHGR Publication Certificate and Notification Plugin automates the issuance of branded PDF Certificates of Publication and sends a publication notification email with a secure certificate-download link to the corresponding author when an article becomes publicly available.
+Built for the Bloomfield International Journal of Public Health, Population and Geospatial Research
+(BIJPHGR); the journal name, numbering prefix, publisher and signatory are all settings, so it can serve
+other OJS journals with a different logo.
 
-It was developed for the *Bloomfield International Journal of Public Health, Population and Geospatial Research (BIJPHGR)*.
+| Certificate | Verification page |
+|---|---|
+| ![Sample certificate](docs/screenshots/certificate.png) | ![Verification page](docs/screenshots/verification-page.png) |
+
+| Dashboard | Certificate detail |
+|---|---|
+| ![Dashboard](docs/screenshots/dashboard-list.png) | ![Detail](docs/screenshots/dashboard-detail.png) |
+
+A sample certificate PDF with placeholder data is in [`docs/sample-certificate.pdf`](docs/sample-certificate.pdf).
 
 ## Features
 
-- Automatic certificate issuance when an article becomes publicly available
-- Branded PDF certificates with article and author metadata
-- Certificate listing all article authors
-- Editor-in-Chief signatory (configured by the journal)
-- Optional DOI display when a DOI is available
-- Unique certificate number, sequential by journal and publication year
-- QR code linking to a public certificate-verification page
-- Secure certificate download using a separate tokenised link
-- Automatic email notification to the corresponding author
-- Customisable email subject and body, with template variables
-- Certificate dashboard with search, filters, status tiles, and pagination
-- Certificate detail view with version history and activity log
-- Manual email resend and certificate regeneration (permissions restricted)
-- Bulk retry for failed emails and release of held certificates
-- Duplicate protection for repeated events, retries, and concurrent processing
-- Automatic certificate revision when published metadata changes (configurable)
-- Private certificate storage in OJS `files_dir`
-- Audit trail for certificate and administrative events
-- Withdrawn-publication handling when an article is unpublished in OJS
+- **Triggered only by real public availability.** Scheduled articles in unpublished issues get nothing.
+  Duplicate events, job retries and parallel workers still produce one certificate and one e-mail
+  (enforced by the database, not just by code).
+- **Corresponding author only.** The e-mail goes to the publication's designated contact, never to the first
+  author as a fallback. If none is set, the certificate is still created and the e-mail is marked *failed*
+  with a clear reason.
+- **Certificate content:** title, all authors, journal, volume/issue, publication date, article link,
+  optional DOI, certificate number, QR code, Editor-in-Chief name, title and optional signature image.
+- **Secure by design:** private file storage, expiring random download links (only a hash is stored),
+  separate verification token, integrity check on every download, append-only audit log.
+- **Stays correct over time:** unpublishing withdraws the certificate (download blocked, verification page
+  hides the details); republishing restores it. Changed metadata produces a new revision and keeps the old PDFs.
+- **Editor dashboard:** search, filters, per-certificate history, resend, regenerate, bulk retry.
+- **Configurable e-mail template** with variables; values are HTML-escaped.
 
-## Publication workflow
+## Requirements
 
-1. OJS reports a publication event.
-2. The plugin checks the publication's actual eligibility/public availability; merely scheduling an article does not issue a certificate.
-3. A certificate record is created once, and a background job is queued.
-4. The PDF is generated and stored privately.
-5. A notification email is sent to the corresponding author with publication information and a secure certificate download link.
-6. The certificate and activity record are available in the plugin dashboard.
-
-The plugin processes publication work through OJS's queue. The queue runner must be configured and operating for jobs to complete.
+- OJS **3.5.x** (developed and tested on 3.5.0-5), PHP **8.2+**
+- A `files_dir` outside the web root (an OJS requirement)
+- **`base_url` in `config.inc.php` set to your real public URL.** Queue workers run without a web
+  request, and the QR code and e-mail links are built from it
+- A working queue: OJS's built-in web job runner (default) or a cron entry running
+  `php lib/pkp/tools/jobs.php run` every minute
+- Working outgoing mail in OJS and a journal contact e-mail address
 
 ## Installation
 
-### Option A — Upload through OJS
+1. Download `bijphgrPublicationCertificate-<version>.tar.gz` from the
+   [Releases](../../releases) page (or run `bash scripts/build-release.sh`).
+2. In OJS: *Website → Plugins → Upload a New Plugin*, choose the archive.
+   Manual alternative: copy the `bijphgrPublicationCertificate` folder to `plugins/generic/`, then register it:
+   `php lib/pkp/tools/installPluginVersion.php plugins/generic/bijphgrPublicationCertificate/version.xml`
+3. *Website → Plugins → Generic Plugins*: enable **BIJPHGR Publication Certificate**.
+4. Open its **Settings** and enter the publisher name and the Editor-in-Chief's name and title. Optionally
+   upload a signature image (PNG or JPEG, up to 1 MB; a transparent PNG looks best).
 
-1. Back up the OJS database and `files_dir`.
-2. In OJS, open **Website → Plugins → Upload a New Plugin**.
-3. Upload the plugin release archive (`.tar.gz`).
-4. After installation, go to **Website → Plugins → Generic Plugins** and enable **BIJPHGR Publication Certificate**.
-5. Open the plugin settings and complete the required configuration.
+> **Nothing is issued or e-mailed until the signatory and publisher names are set.** Articles published in the
+> meantime are held and released automatically when you save complete settings.
+> **Back up the database and `files_dir` before installing**, and try it on a staging copy first.
 
-### Option B — Install files manually
+### Upgrading
 
-1. Back up the OJS database and `files_dir`.
-2. Copy the `bijphgrPublicationCertificate` directory into:
-   `plugins/generic/`
-3. Register/install the plugin version and create its tables using the OJS plugin-version tool from the OJS root:
-   ```bash
-   php lib/pkp/tools/installPluginVersion.php plugins/generic/bijphgrPublicationCertificate/version.xml
-   ```
-4. In OJS, open **Website → Plugins → Generic Plugins** and enable **BIJPHGR Publication Certificate**.
-5. Configure the plugin as described below.
+Upload the new archive over the old plugin (or replace the folder). No manual database steps are needed
+between 1.x releases. Existing certificates keep their layout; use *Regenerate certificate* in the dashboard
+to refresh one with the new design (earlier versions are kept).
 
-> Follow the installation procedure appropriate to your OJS deployment and verify the plugin's registration and database migration completed successfully before enabling it on a live journal.
+## How it behaves
 
-## Configuration
-
-Open the plugin's settings page and configure the following:
-
-- **Publisher name:** Required publisher name displayed on certificates.
-- **Signatory name:** Required name of the Editor-in-Chief/signatory.
-- **Signatory title:** Defaults to `Editor-in-Chief`.
-- **Certificate prefix:** Configure the certificate identifier prefix if desired.
-- **Email subject and body:** Customise the publication notification email using the available template variables.
-- **Download-link validity:** Configure the certificate download-link expiry (default is 180 days; the setting is constrained to 1–3650 days).
-- **Automatic metadata revisions:** Enable or disable automatic certificate revision when article metadata changes after publication (enabled by default).
-- **Signature image:** Optional PNG or JPEG signature image, maximum 1 MB; image dimensions are limited by the settings form. A transparent PNG is recommended.
-
-The plugin remains enabled but holds processing when the required configuration is incomplete. Once the required settings are completed and saved, held certificates can be released from the plugin workflow.
-
-## Certificate numbering
-
-Certificate numbers use the configured prefix and a sequential counter per journal and publication year. The default format is:
-
-
-`BIJPHGR-CERT-2026-000001`
-
-The number is allocated transactionally. Certificate numbers are identifiers, not access secrets. Verification and download links use separate tokens.
-
-## Certificate dashboard
-
-The dashboard can be accessed from the OJS sidebar (**Publication Certificates**), the plugin area under **Website → Plugins → Certificates**, or the journal route:
-
-`/{journal}/bijphgrCertificates`
-
-The dashboard provides:
-
-- Summary counts for total, sent, attention-needed, failed, waiting, and withdrawn records
-- Search by certificate number, article title, author, recipient email, or article ID
-- Filters and paginated results (20 records per page)
-- Certificate detail pages with article details, current state, PDF versions, and activity history
-- PDF download for authorised editorial users
-- Resend publication email (managers and administrators)
-- Regenerate certificate (managers and administrators; creates a new PDF revision but does not send email)
-- Retry failed emails
-- Release certificates held due to incomplete configuration
-
-State-changing dashboard actions use POST requests with CSRF protection and are audit-logged with the acting user.
-
-## Public verification and secure download
-
-The QR code printed on the certificate opens the public verification page. The email download link uses a separate tokenised endpoint.
-
-- Verification token: 160-bit token
-- Download token: 256-bit token; only its hash is stored
-- Certificate PDF files are stored under `files_dir/bijphgr-certificates/` and are not directly web-accessible
-- Download links expire according to the configured validity period
-- Download is blocked when the article is no longer publicly published
-- Verification hides publication details when the article is withdrawn/unpublished
-
-Public verification and download endpoints are handled by the plugin. The download token is separate from the certificate number; the certificate number is not intended to grant file access.
-
-## Email template variables
-
-Use these variables in the configurable email subject/body:
-
-| Variable | Value |
+| Situation | Result |
 |---|---|
-| `{$authorName}` | Corresponding author name |
-| `{$articleTitle}` | Article title |
-| `{$articleId}` | OJS submission/article identifier used by the plugin |
-| `{$allAuthors}` | All author names |
-| `{$journalName}` | Journal title |
-| `{$journalUrl}` | Journal homepage URL |
-| `{$volume}` | Volume value, when available |
-| `{$issue}` | Issue value, when available |
-| `{$publicationDate}` | Publication date |
-| `{$doi}` | DOI, when available |
-| `{$articleUrl}` | Public article URL |
-| `{$certificateNumber}` | Certificate identifier |
-| `{$certificateUrl}` | Secure certificate download URL |
-| `{$issueLine}` | Optional issue details line (omitted when unavailable) |
-| `{$doiLine}` | Optional DOI line (omitted when unavailable) |
+| Article scheduled in an unpublished issue | Nothing. |
+| Article or issue becomes published (single, whole issue, scheduled date, API) | One certificate, PDF generated by a background job, one e-mail. |
+| No corresponding author designated | Certificate generated, e-mail *failed* with a reason; fix, then resend. |
+| Mail server down | Retries (5 attempts); the certificate is not regenerated. |
+| Published metadata corrected | Flagged and a new revision generated automatically (switchable). No extra e-mail. |
+| Article unpublished | Certificate *withdrawn*: downloads blocked, verification page shows it is unavailable. |
 
-Template values are HTML-escaped. Optional DOI and issue lines are designed to disappear when the relevant metadata is unavailable.
+Certificate numbers look like `BIJPHGR-CERT-2026-000001` (sequential per journal and year, allocated in a
+transaction). The prefix is a setting. Numbers are not secret; download and verification links use separate
+random tokens.
 
-## Background queue and server configuration
+## The dashboard
 
-The plugin relies on OJS background jobs to generate PDFs and send notification emails.
+Open **Publication Certificates** in the sidebar, *Website → Plugins → Certificates*, or
+`/{journal}/bijphgrCertificates`.
 
-Configure and monitor one of the OJS queue-runner options:
+- **Who:** managers, site administrators and editors can view, search and download. Only managers and
+  administrators can resend or regenerate.
+- **Actions:** *Resend e-mail* (new link, old one stops working), *Regenerate certificate* (new version, no
+  e-mail), *Retry failed e-mails*, *Issue held certificates*. All are POST-only, CSRF-protected and audited.
+- **Each certificate** shows a plain-language "What now?", every PDF version, and its activity log.
 
-- OJS built-in web job runner (`job_runner = On`), or
-- A scheduled job runner. The project's README specifies running the OJS job tool every minute:
-  ```bash
-  php lib/pkp/tools/jobs.php run
-  ```
+## E-mail template variables
 
-Ensure the command runs from the OJS installation root and under a suitable system user. Confirm the job runner is working before testing a publication.
+`{$authorName}` `{$articleTitle}` `{$articleId}` `{$allAuthors}` `{$journalName}` `{$journalUrl}`
+`{$volume}` `{$issue}` `{$publicationDate}` `{$doi}` `{$articleUrl}` `{$certificateNumber}`
+`{$certificateUrl}`, plus `{$issueLine}` and `{$doiLine}` (whole lines that vanish when there is no issue or DOI).
 
-Also verify:
+## Repository layout
 
-- `files_dir` is configured outside the web root, as required for OJS file storage.
-- `base_url` in `config.inc.php` is set to the correct public journal URL; background jobs use it to construct QR-code verification and email links.
-- OJS outgoing email/SMTP is configured and working.
-- The journal contact email is set; it is used as the notification sender.
-- Backups include the database and `files_dir`.
+```
+bijphgrPublicationCertificate/   the plugin (this folder is what OJS installs)
+  classes/                       services, repository, renderer, handlers, jobs, migration
+  templates/                     settings form, verification page, dashboard
+  locale/en/locale.po            interface strings
+  lib/chillerlan/                bundled QR-code libraries (see Licence)
+  version.xml  index.php  BijphgrPublicationCertificatePlugin.php
+docs/                            screenshots and a sample certificate
+scripts/build-release.sh         builds dist/*.tar.gz and *.zip with the right top-level folder
+.github/workflows/ci.yml         lint + packaging check
+```
 
-## Behaviour and edge cases
+## Building a release
 
-| Scenario | Plugin behaviour |
-|---|---|
-| Article scheduled in an unpublished issue | No certificate or email is issued. |
-| Article or issue becomes publicly published | Certificate record is created, and background processing is queued. |
-| Repeated event, retry, or concurrent worker | Duplicate protection prevents a second certificate and email for the same publication record. |
-| No corresponding author designated | Certificate can be generated; email is marked failed with a clear reason. The plugin does not fall back to the first author. Correct the author designation and resend. |
-| Mail server temporarily unavailable | Job retry is attempted; certificate is not regenerated solely because email delivery failed. |
-| Published metadata changes | The certificate is flagged and, if automatic revision is enabled, a new version is generated and audited. Earlier PDFs are retained. No automatic email is sent for the revision. |
-| Article is unpublished | Certificate is marked withdrawn, downloads are blocked, and verification hides publication details. Republishing restores the record without automatically re-sending the email. |
+```bash
+bash scripts/build-release.sh   # writes dist/bijphgrPublicationCertificate-<version>.tar.gz and .zip
+                                # (on Windows, run it from Git Bash or WSL)
+```
 
-## Data tables
+The archive's top-level folder is `bijphgrPublicationCertificate`, which is the name OJS requires.
+To publish: bump `<release>` and `<date>` in `version.xml`, update `CHANGELOG.md`, tag (`git tag v1.2.1`),
+push the tag, and attach the built archives to a GitHub release.
 
-The plugin creates the following tables:
+## Status and testing
 
-- `bijphgr_certificates`
-- `bijphgr_certificate_revisions`
-- `bijphgr_certificate_counters`
-- `bijphgr_certificate_audit`
+The plugin was exercised end to end against a local OJS 3.5.0-5 install (PHP 8.2, MariaDB, SMTP sink,
+real browser): publishing through OJS's REST API, scheduling, unpublish/republish, duplicate and parallel
+events, mail failures, expiry and tampering, the settings form, every dashboard action and role, and QR
+decoding. **It has not yet been run on a production site or on 3.5.0-6**, so test on staging first.
+The acceptance-test scripts are not published in this repository yet.
 
-Certificate records intentionally do not use foreign keys, so the records can remain after a submission is deleted. The audit table is append-only. Download secrets are not stored in plaintext.
+Not included yet:
 
-## Known limitations and planned work
+- Issuing certificates for articles published **before** the plugin was installed (a reviewed, no-e-mail
+  back-fill is planned).
+- Formal retraction handling (OJS 3.5 has no retraction status; unpublishing is handled).
+- A policy for later *versions* of an already-published article: today each newly published version gets its
+  own certificate and e-mail.
 
-- **Back-filling previously published articles:** Certificates for articles published before plugin installation are not automatically created. A reviewed back-fill workflow is planned; it will not automatically send emails to past authors.
-- **Formal retraction support:** OJS 3.5 does not provide a dedicated retraction status handled by this plugin. Unpublishing is supported, but formal retraction workflows/statuses are not yet implemented.
-- **Later publication versions:** Each newly published version currently receives its own certificate and publication email. A configurable policy to issue certificates for later versions without emailing is a future enhancement.
+## Licence
 
-## Third-party libraries
+Code: **GNU General Public License v3.0** (see [`LICENSE`](LICENSE)), the same licence as OJS.
 
-The plugin bundles:
+Bundled third-party code:
 
-- `chillerlan/php-qrcode` 5.0.5 — QR code generation, licensed under Apache-2.0 or MIT (see bundled license files and notices).
-- `chillerlan/php-settings-container` 3.2.1 — settings container, MIT license (see bundled license files).
+- [`chillerlan/php-qrcode`](https://github.com/chillerlan/php-qrcode) 5.0.5: Apache-2.0 or MIT
+- [`chillerlan/php-settings-container`](https://github.com/chillerlan/php-settings-container) 3.2.1: MIT
 
-PDF rendering uses mPDF already bundled with OJS; it does not add another PDF rendering dependency. The QR code is rendered as SVG, so GD is not required for QR generation.
+PDFs are rendered with the mPDF library that already ships with OJS.
 
-Review bundled `LICENSE` and `NOTICE` files for the third-party terms.
-
-## Troubleshooting
-
-- **Certificates are held/not issuing:** Confirm the plugin is enabled and required signatory/publisher settings are complete. Check the dashboard for held items and release them after correcting the configuration.
-- **Email is not sent:** Confirm the corresponding author is designated in OJS, the author email is correct, journal contact email is configured, SMTP is working, and queue jobs are being processed. Review the dashboard status and OJS/PHP logs.
-- **Links or QR code point to the wrong site:** Verify `base_url` in `config.inc.php` is the correct public URL and re-check plugin settings; regenerate the certificate if needed.
-- **Jobs remain pending:** Check the OJS job runner/cron configuration and logs.
-- **Download expired:** Resend the notification to issue a fresh download link. Resending invalidates the previous download link.
-
-## License
-
-The plugin's own license is not specified in this README. Add a `LICENSE` file and declare the plugin license before public distribution. Third-party components retain their respective licenses.
-
-
-## Acknowledgements
-
-Developed for the *Bloomfield International Journal of Public Health, Population and Geospatial Research (BIJPHGR)*, published by Bloomfield International Learning and Evaluation Network.
+The bundled logo (`resources/logo-icon.png`), the journal name and the tagline are the journal's branding and
+are **not** licensed for reuse under the GPL. Replace them if you adapt this plugin for another publication.

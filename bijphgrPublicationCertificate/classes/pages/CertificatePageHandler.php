@@ -88,6 +88,11 @@ class CertificatePageHandler extends Handler
             $this->plain(410, 'This download link has expired. Please contact the editorial office to receive a new one.');
         }
 
+        // Revoked by an administrator: never downloadable, whatever the article's state.
+        if ($record->certificate_status === CertificateRepository::STATUS_REVOKED) {
+            $this->plain(410, 'This certificate has been revoked and is no longer available. Please contact the editorial office.');
+        }
+
         // A certificate is only downloadable while its article is publicly published.
         if ($record->certificate_status === CertificateRepository::STATUS_WITHDRAWN) {
             $this->plain(410, 'This certificate is no longer available because the article is not currently published. Please contact the editorial office.');
@@ -143,8 +148,19 @@ class CertificatePageHandler extends Handler
             ),
             'published' => false,
             'unavailable' => false,
+            'revoked' => false,
+            'revokedDate' => '',
             'correctionPending' => $record->certificate_status === CertificateRepository::STATUS_NEEDS_REVISION,
         ];
+
+        // Revoked: say so plainly and show nothing else about the article. The reason is internal.
+        if ($record->certificate_status === CertificateRepository::STATUS_REVOKED) {
+            $entry = $repo->lastAudit((int) $record->id, 'revoked');
+            $view['revoked'] = true;
+            $view['revokedDate'] = $this->date($entry->created_at ?? $record->updated_at);
+            $view['correctionPending'] = false;
+            return $view;
+        }
 
         try {
             [$ctx, $submission, $publication, $issue] = $service->load((int) $record->context_id, (int) $record->submission_id, (int) $record->publication_id);

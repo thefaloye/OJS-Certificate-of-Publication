@@ -95,6 +95,10 @@ class CertificateService
             return;
         }
 
+        if ($record->certificate_status === CertificateRepository::STATUS_REVOKED) {
+            return; // revoked by an administrator: only an explicit "reinstate" can undo that
+        }
+
         if ($record->certificate_status === CertificateRepository::STATUS_WITHDRAWN) {
             // Same publication published again after an unpublish: restore, don't re-send.
             $data = (new CertificateDataMapper($config))->map($submission, $publication, $issue, $context, $record);
@@ -118,7 +122,7 @@ class CertificateService
     public function handleUnpublished(int $contextId, int $publicationId): void
     {
         $record = $this->repo->findByPublication($contextId, $publicationId);
-        if (!$record || $record->certificate_status === CertificateRepository::STATUS_WITHDRAWN) {
+        if (!$record || in_array($record->certificate_status, [CertificateRepository::STATUS_WITHDRAWN, CertificateRepository::STATUS_REVOKED], true)) {
             return;
         }
         $this->repo->update((int) $record->id, ['certificate_status' => CertificateRepository::STATUS_WITHDRAWN]);
@@ -176,7 +180,7 @@ class CertificateService
     {
         $count = 0;
         foreach ($this->repo->findUnprocessed($contextId) as $record) {
-            if ($record->certificate_status === CertificateRepository::STATUS_WITHDRAWN) {
+            if (in_array($record->certificate_status, [CertificateRepository::STATUS_WITHDRAWN, CertificateRepository::STATUS_REVOKED], true)) {
                 continue;
             }
             $this->dispatchProcess($contextId, (int) $record->publication_id);
@@ -189,7 +193,7 @@ class CertificateService
     public function process(int $contextId, int $publicationId): void
     {
         $record = $this->repo->findByPublication($contextId, $publicationId);
-        if (!$record) {
+        if (!$record || $record->certificate_status === CertificateRepository::STATUS_REVOKED) {
             return;
         }
         $config = $this->config($contextId);
@@ -215,6 +219,9 @@ class CertificateService
         if ($record->file_path === null || !$this->storage->exists($record->file_path)) {
             $record = DB::transaction(function () use ($record, $submission, $publication, $issue, $context, $config) {
                 $locked = DB::table(CertificateRepository::T_CERT)->where('id', $record->id)->lockForUpdate()->first();
+                if ($locked->certificate_status === CertificateRepository::STATUS_REVOKED) {
+                    return $locked; // revoked while we waited: issue nothing
+                }
                 if ($locked->file_path !== null && $this->storage->exists($locked->file_path)) {
                     return $locked; // another worker generated it while we waited for the lock
                 }
@@ -223,6 +230,9 @@ class CertificateService
             });
         }
 
+        if ($record->certificate_status === CertificateRepository::STATUS_REVOKED) {
+            return;
+        }
         $this->sendEmail((int) $record->id);
     }
 
@@ -230,7 +240,8 @@ class CertificateService
     public function revise(int $contextId, int $publicationId, string $reason, ?int $userId, bool $force = false): void
     {
         $record = $this->repo->findByPublication($contextId, $publicationId);
-        if (!$record || $record->file_path === null || $record->certificate_status === CertificateRepository::STATUS_WITHDRAWN) {
+        if (!$record || $record->file_path === null
+            || in_array($record->certificate_status, [CertificateRepository::STATUS_WITHDRAWN, CertificateRepository::STATUS_REVOKED], true)) {
             return;
         }
         $config = $this->config($contextId);
@@ -241,6 +252,9 @@ class CertificateService
 
         DB::transaction(function () use ($record, $submission, $publication, $issue, $context, $config, $reason, $userId, $force) {
             $locked = DB::table(CertificateRepository::T_CERT)->where('id', $record->id)->lockForUpdate()->first();
+            if ($locked->certificate_status === CertificateRepository::STATUS_REVOKED) {
+                return; // revoked while we waited for the lock: do not create a new version
+            }
             $mapper = new CertificateDataMapper($config);
             $nextData = $mapper->map($submission, $publication, $issue, $context, $locked);
             if (!$force && $mapper->fingerprint($nextData, $publication) === $locked->metadata_hash && $locked->certificate_status === CertificateRepository::STATUS_VALID) {
@@ -258,6 +272,15 @@ class CertificateService
     public const OUTCOME_NOT_CONFIGURED = 'notConfigured';
     public const OUTCOME_NOT_PUBLISHED = 'notPublished';
     public const OUTCOME_NO_FILE = 'noFile';
+    public const OUTCOME_IS_REVOKED = 'isRevoked';
+    public const OUTCOME_REVOKE_DONE = 'revokeDone';
+    public const OUTCOME_ALREADY_REVOKED = 'alreadyRevoked';
+    public const OUTCOME_REASON_REQUIRED = 'reasonRequired';
+    public const OUTCOME_REINSTATED = 'reinstated';
+    public const OUTCOME_NOT_REVOKED = 'notRevoked';
+
+    public const REVOKE_REASON_MIN = 3;
+    public const REVOKE_REASON_MAX = 500;
 
     /**
      * Re-send the notification (new download link, previous link stops working).
@@ -269,6 +292,9 @@ class CertificateService
         $record = $this->repo->find($certificateId);
         if (!$record) {
             return self::OUTCOME_NOT_FOUND;
+        }
+        if ($record->certificate_status === CertificateRepository::STATUS_REVOKED) {
+            return self::OUTCOME_IS_REVOKED;
         }
         if ($record->certificate_status === CertificateRepository::STATUS_WITHDRAWN) {
             return self::OUTCOME_WITHDRAWN;
@@ -315,6 +341,9 @@ class CertificateService
         if (!$record) {
             return self::OUTCOME_NOT_FOUND;
         }
+        if ($record->certificate_status === CertificateRepository::STATUS_REVOKED) {
+            return self::OUTCOME_IS_REVOKED;
+        }
         if ($record->certificate_status === CertificateRepository::STATUS_WITHDRAWN) {
             return self::OUTCOME_WITHDRAWN;
         }
@@ -336,6 +365,83 @@ class CertificateService
         $this->repo->audit($certificateId, $contextId, 'regenerate_requested', [], $userId);
         $this->dispatchRevise($contextId, (int) $record->publication_id, 'Regenerated by editor', $userId, true);
         return self::OUTCOME_QUEUED;
+    }
+
+    /**
+     * Revoke a certificate. Deliberate and sticky: publishing, unpublishing, metadata
+     * changes and queued jobs cannot undo it; only reinstate() can. The reason and the
+     * acting user go to the audit log and are never shown on the public verification page.
+     *
+     * @return string one of the OUTCOME_* constants
+     */
+    public function revoke(int $certificateId, string $reason, ?int $userId = null): string
+    {
+        $reason = trim((string) preg_replace('/\s+/u', ' ', $reason));
+        if (mb_strlen($reason) < self::REVOKE_REASON_MIN) {
+            return self::OUTCOME_REASON_REQUIRED;
+        }
+        $reason = mb_substr($reason, 0, self::REVOKE_REASON_MAX);
+
+        return DB::transaction(function () use ($certificateId, $reason, $userId): string {
+            $locked = DB::table(CertificateRepository::T_CERT)->where('id', $certificateId)->lockForUpdate()->first();
+            if (!$locked) {
+                return self::OUTCOME_NOT_FOUND;
+            }
+            if ($locked->certificate_status === CertificateRepository::STATUS_REVOKED) {
+                return self::OUTCOME_ALREADY_REVOKED;
+            }
+            $this->repo->update($certificateId, ['certificate_status' => CertificateRepository::STATUS_REVOKED]);
+            $this->repo->audit($certificateId, (int) $locked->context_id, 'revoked', [
+                'reason' => $reason,
+                'previous' => $locked->certificate_status,
+            ], $userId);
+            return self::OUTCOME_REVOKE_DONE;
+        });
+    }
+
+    /**
+     * Undo a revocation. The certificate returns to "valid" if its article is currently
+     * published, otherwise to "withdrawn" (so republishing restores it as usual). Normal
+     * processing then resumes: a certificate that was never e-mailed will be e-mailed.
+     *
+     * @return string one of the OUTCOME_* constants
+     */
+    public function reinstate(int $certificateId, ?int $userId = null): string
+    {
+        $record = $this->repo->find($certificateId);
+        if (!$record) {
+            return self::OUTCOME_NOT_FOUND;
+        }
+        $contextId = (int) $record->context_id;
+
+        $published = false;
+        try {
+            [, $submission, $publication, $issue] = $this->load($contextId, (int) $record->submission_id, (int) $record->publication_id);
+            $published = $submission && $publication && PublicationEligibility::reason($submission, $publication, $issue) === null;
+        } catch (Throwable) {
+            // article gone: treated as not published
+        }
+        $status = $published ? CertificateRepository::STATUS_VALID : CertificateRepository::STATUS_WITHDRAWN;
+
+        $outcome = DB::transaction(function () use ($certificateId, $status, $userId, $contextId): string {
+            $locked = DB::table(CertificateRepository::T_CERT)->where('id', $certificateId)->lockForUpdate()->first();
+            if (!$locked || $locked->certificate_status !== CertificateRepository::STATUS_REVOKED) {
+                return self::OUTCOME_NOT_REVOKED;
+            }
+            $this->repo->update($certificateId, ['certificate_status' => $status]);
+            $this->repo->audit($certificateId, $contextId, 'reinstated', ['status' => $status], $userId);
+            return self::OUTCOME_REINSTATED;
+        });
+
+        if ($outcome === self::OUTCOME_REINSTATED && $status === CertificateRepository::STATUS_VALID) {
+            $fresh = $this->repo->find($certificateId);
+            if ($fresh->file_path === null || $fresh->email_status === CertificateRepository::EMAIL_PENDING) {
+                $this->dispatchProcess($contextId, (int) $record->publication_id); // resume normal flow
+            } else {
+                $this->checkForMetadataChange($contextId, (int) $record->publication_id); // catch edits made while revoked
+            }
+        }
+        return $outcome;
     }
 
     /**
@@ -385,7 +491,9 @@ class CertificateService
             'file_path' => $path,
             'file_sha256' => $sha,
             'metadata_hash' => $hash,
-            'certificate_status' => CertificateRepository::STATUS_VALID,
+            'certificate_status' => $record->certificate_status === CertificateRepository::STATUS_REVOKED
+                ? CertificateRepository::STATUS_REVOKED
+                : CertificateRepository::STATUS_VALID,
             'generated_at' => Core::getCurrentDate(),
             'last_error' => null,
         ]);
@@ -406,7 +514,7 @@ class CertificateService
     public function sendEmail(int $certificateId): void
     {
         $record = $this->repo->find($certificateId);
-        if (!$record || $record->email_status === CertificateRepository::EMAIL_SENT) {
+        if (!$record || $record->email_status === CertificateRepository::EMAIL_SENT || $record->certificate_status === CertificateRepository::STATUS_REVOKED) {
             return;
         }
         if (!$this->repo->claimEmail($certificateId)) {
@@ -458,6 +566,13 @@ class CertificateService
                 $this->renderBody((string) $config->get('emailBody'), $vars)
             );
             $mailable->from($fromEmail, $fromName)->to($recipient['email'], $recipient['name']);
+            // Last look before sending: an administrator may have revoked it since we claimed the job.
+            $fresh = $this->repo->find($certificateId);
+            if (!$fresh || $fresh->certificate_status === CertificateRepository::STATUS_REVOKED) {
+                $this->repo->update($certificateId, ['email_status' => CertificateRepository::EMAIL_PENDING]);
+                $this->repo->audit($certificateId, $contextId, 'email_skipped_revoked');
+                return;
+            }
             Mail::send($mailable);
 
             $this->repo->update($certificateId, [

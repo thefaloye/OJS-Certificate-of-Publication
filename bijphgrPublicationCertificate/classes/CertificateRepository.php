@@ -24,6 +24,8 @@ class CertificateRepository
     public const STATUS_VALID = 'valid';
     public const STATUS_NEEDS_REVISION = 'needs_revision';
     public const STATUS_WITHDRAWN = 'withdrawn';
+    /** Set only by an administrator; never changed by publish/unpublish/metadata events. */
+    public const STATUS_REVOKED = 'revoked';
 
     /** Minutes after which an in-flight ("queued") e-mail claim is considered abandoned. */
     public const CLAIM_STALE_MINUTES = 15;
@@ -162,6 +164,7 @@ class CertificateRepository
 
         $affected = DB::table(self::T_CERT)
             ->where('id', $id)
+            ->where('certificate_status', '!=', self::STATUS_REVOKED)
             ->where(function ($q) use ($stale) {
                 $q->whereIn('email_status', [self::EMAIL_PENDING, self::EMAIL_FAILED])
                     ->orWhere(function ($q2) use ($stale) {
@@ -207,6 +210,12 @@ class CertificateRepository
         ]);
     }
 
+    /** Most recent audit entry of a given kind (e.g. who revoked, when, why), or null. */
+    public function lastAudit(int $certificateId, string $event): ?object
+    {
+        return DB::table(self::T_AUDIT)->where('certificate_id', $certificateId)->where('event', $event)->orderByDesc('id')->first();
+    }
+
     public function auditTrail(int $certificateId): array
     {
         return DB::table(self::T_AUDIT)->where('certificate_id', $certificateId)->orderBy('id')->get()->all();
@@ -216,7 +225,7 @@ class CertificateRepository
     // Dashboard queries
     // ------------------------------------------------------------------
 
-    public const FILTER_STATUSES = [self::STATUS_VALID, self::STATUS_NEEDS_REVISION, self::STATUS_WITHDRAWN];
+    public const FILTER_STATUSES = [self::STATUS_VALID, self::STATUS_NEEDS_REVISION, self::STATUS_WITHDRAWN, self::STATUS_REVOKED];
     public const FILTER_EMAIL = [self::EMAIL_PENDING, self::EMAIL_QUEUED, self::EMAIL_SENT, self::EMAIL_FAILED];
 
     /**
@@ -254,7 +263,7 @@ class CertificateRepository
                 $q->where('c.email_status', self::EMAIL_FAILED)
                     ->orWhere('c.certificate_status', self::STATUS_NEEDS_REVISION)
                     ->orWhereNull('c.file_path');
-            })->where('c.certificate_status', '!=', self::STATUS_WITHDRAWN);
+            })->whereNotIn('c.certificate_status', [self::STATUS_WITHDRAWN, self::STATUS_REVOKED]);
         }
 
         $term = trim((string) ($filters['q'] ?? ''));
@@ -294,13 +303,13 @@ class CertificateRepository
             ->get();
 
         $c = ['total' => 0, 'valid' => 0, 'needs_revision' => 0, 'withdrawn' => 0,
-            'sent' => 0, 'failed' => 0, 'waiting' => 0, 'held' => 0, 'attention' => 0];
+            'revoked' => 0, 'sent' => 0, 'failed' => 0, 'waiting' => 0, 'held' => 0, 'attention' => 0];
         foreach ($rows as $r) {
             $n = (int) $r->n;
             $c['total'] += $n;
             $c[$r->s] = ($c[$r->s] ?? 0) + $n;
-            if ($r->s === self::STATUS_WITHDRAWN) {
-                continue; // withdrawn items never need action
+            if ($r->s === self::STATUS_WITHDRAWN || $r->s === self::STATUS_REVOKED) {
+                continue; // withdrawn and revoked items never need action
             }
             if ($r->e === self::EMAIL_SENT) {
                 $c['sent'] += $n;
@@ -330,7 +339,7 @@ class CertificateRepository
         return DB::table(self::T_CERT)
             ->where('context_id', $contextId)
             ->where('email_status', self::EMAIL_FAILED)
-            ->where('certificate_status', '!=', self::STATUS_WITHDRAWN)
+            ->whereNotIn('certificate_status', [self::STATUS_WITHDRAWN, self::STATUS_REVOKED])
             ->orderBy('id')->limit($limit)->get()->all();
     }
 
@@ -339,6 +348,7 @@ class CertificateRepository
     {
         return DB::table(self::T_CERT)
             ->where('context_id', $contextId)
+            ->where('certificate_status', '!=', self::STATUS_REVOKED)
             ->where(function ($q) {
                 $q->whereNull('file_path')->orWhere('email_status', self::EMAIL_PENDING);
             })

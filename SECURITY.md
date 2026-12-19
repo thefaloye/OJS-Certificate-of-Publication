@@ -13,7 +13,7 @@ and the steps to reproduce.
 - Certificate PDFs are stored under `files_dir`, outside the web root, and are only served through the plugin.
 - Download links carry a 256-bit random token; only its SHA-256 hash is stored. Verification links use a separate
   160-bit token. Certificate numbers are sequential and are **not** treated as secrets.
-- Expired, withdrawn or unknown links never reveal whether a certificate exists beyond a generic response.
+- Expired, withdrawn, revoked or unknown links never reveal whether a certificate exists beyond a generic response.
 - PDF integrity is checked against a stored SHA-256 hash before every download.
 - Dashboard actions are POST-only with CSRF protection and are recorded in an append-only audit log.
 - E-mail template values are HTML-escaped.

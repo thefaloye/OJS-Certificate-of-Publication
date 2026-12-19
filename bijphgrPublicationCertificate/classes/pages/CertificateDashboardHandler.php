@@ -24,6 +24,7 @@ use Throwable;
  *  view/{id}          one certificate: details, revisions, log (manager, admin, editor)
  *  pdf/{id}[/{ver}]   download a certificate PDF               (manager, admin, editor)
  *  resend, regenerate, retryFailed, releaseHeld   POST only    (manager, admin)
+ *  revoke/{id}, reinstate/{id}                    POST only    (manager, admin)
  *
  * Every state-changing operation requires POST + CSRF token and is written to the
  * audit trail together with the acting user.
@@ -38,6 +39,8 @@ class CertificateDashboardHandler extends Handler
         'notFound' => 'error', 'withdrawn' => 'error', 'inProgress' => 'warn', 'noRecipient' => 'error',
         'notConfigured' => 'error', 'notPublished' => 'error', 'noFile' => 'error', 'nothingToDo' => 'warn',
         'badRequest' => 'error',
+        'revokeDone' => 'success', 'reinstated' => 'success',
+        'alreadyRevoked' => 'warn', 'notRevoked' => 'warn', 'reasonRequired' => 'error', 'isRevoked' => 'error',
     ];
 
     public function __construct(private BijphgrPublicationCertificatePlugin $plugin)
@@ -49,7 +52,7 @@ class CertificateDashboardHandler extends Handler
         );
         $this->addRoleAssignment(
             [Role::ROLE_ID_MANAGER, Role::ROLE_ID_SITE_ADMIN],
-            ['resend', 'regenerate', 'retryFailed', 'releaseHeld']
+            ['resend', 'regenerate', 'retryFailed', 'releaseHeld', 'revoke', 'reinstate']
         );
     }
 
@@ -125,6 +128,7 @@ class CertificateDashboardHandler extends Handler
             'waitingUrl' => $this->url($request, 'index', null, ['email' => 'pending']),
             'revisionUrl' => $this->url($request, 'index', null, ['status' => 'needs_revision']),
             'withdrawnUrl' => $this->url($request, 'index', null, ['status' => 'withdrawn']),
+            'revokedUrl' => $this->url($request, 'index', null, ['status' => 'revoked']),
         ]);
     }
 
@@ -171,6 +175,10 @@ class CertificateDashboardHandler extends Handler
             'indexUrl' => $this->url($request, 'index'),
             'resendUrl' => $this->url($request, 'resend', [$id]),
             'regenerateUrl' => $this->url($request, 'regenerate', [$id]),
+            'revokeUrl' => $this->url($request, 'revoke', [$id]),
+            'reinstateUrl' => $this->url($request, 'reinstate', [$id]),
+            'reasonMin' => CertificateService::REVOKE_REASON_MIN,
+            'reasonMax' => CertificateService::REVOKE_REASON_MAX,
             'pdfUrl' => $this->url($request, 'pdf', [$id]),
             'settingsUrl' => $request->getDispatcher()->url($request, Application::ROUTE_PAGE, null, 'management', 'settings', ['website'], null, 'plugins'),
         ]);
@@ -250,6 +258,31 @@ class CertificateDashboardHandler extends Handler
 
         $outcome = $service->regenerate((int) $record->id, $this->userId($request));
         $this->back($request, (int) $record->id, $outcome === CertificateService::OUTCOME_QUEUED ? 'regenQueued' : $outcome);
+    }
+
+    /** Revoke a certificate. Reason is required; it goes to the audit log, not to the public page. */
+    public function revoke($args, $request): void
+    {
+        $this->guardPost($request);
+        $context = $request->getContext();
+        $service = CertificateService::forContext((int) $context->getId());
+        $record = $this->findOwned($service->repository(), ($args[0] ?? ''), $context);
+
+        $reason = $request->getUserVar('reason');
+        $outcome = $service->revoke((int) $record->id, is_string($reason) ? $reason : '', $this->userId($request));
+        $this->back($request, (int) $record->id, $outcome);
+    }
+
+    /** Undo a revocation. The certificate goes back to normal processing. */
+    public function reinstate($args, $request): void
+    {
+        $this->guardPost($request);
+        $context = $request->getContext();
+        $service = CertificateService::forContext((int) $context->getId());
+        $record = $this->findOwned($service->repository(), ($args[0] ?? ''), $context);
+
+        $outcome = $service->reinstate((int) $record->id, $this->userId($request));
+        $this->back($request, (int) $record->id, $outcome);
     }
 
     public function retryFailed($args, $request): void
@@ -419,7 +452,17 @@ class CertificateDashboardHandler extends Handler
             'articleAvailable' => false,
             'published' => false,
             'hasRecipient' => false,
+            'revoked' => $record->certificate_status === Repository::STATUS_REVOKED,
+            'revokedAt' => '', 'revokedBy' => '', 'revokedReason' => '',
         ];
+
+        if ($row['revoked']) {
+            $entry = $service->repository()->lastAudit((int) $record->id, 'revoked');
+            $detail = $entry && $entry->detail ? json_decode($entry->detail, true) : [];
+            $row['revokedAt'] = $this->dateTime($entry->created_at ?? $record->updated_at);
+            $row['revokedBy'] = $entry && $entry->user_id ? $this->userName($entry->user_id) : '';
+            $row['revokedReason'] = is_array($detail) ? (string) ($detail['reason'] ?? '') : '';
+        }
 
         try {
             [$ctx, $submission, $publication, $issue] = $service->load((int) $record->context_id, (int) $record->submission_id, (int) $record->publication_id);
@@ -447,7 +490,8 @@ class CertificateDashboardHandler extends Handler
 
         $inProgress = $row['emailStatus'] === Repository::EMAIL_QUEUED && $record->email_claimed_at
             && $record->email_claimed_at >= date('Y-m-d H:i:s', time() - Repository::CLAIM_STALE_MINUTES * 60);
-        $withdrawn = $row['status'] === Repository::STATUS_WITHDRAWN;
+        // A revoked certificate is treated like a withdrawn one for every "do something" decision.
+        $withdrawn = $row['status'] === Repository::STATUS_WITHDRAWN || $row['revoked'];
         $row['inProgress'] = $inProgress;
         $row['canResend'] = !$withdrawn && $row['published'] && $row['hasRecipient'] && !$inProgress;
         $row['canRegenerate'] = !$withdrawn && $row['published'] && !$row['held'];
@@ -459,6 +503,9 @@ class CertificateDashboardHandler extends Handler
     /** One plain-language "what should I do?" key for the detail page. */
     private function nextStep(array $row, bool $autoRevise): string
     {
+        if ($row['revoked']) {
+            return 'revoked';
+        }
         if (!$row['articleAvailable']) {
             return 'articleGone';
         }

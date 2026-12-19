@@ -1,4 +1,4 @@
-# OJSCP Publication Certificate for OJS
+# BIJPHGR Publication Certificate for OJS
 
 An [Open Journal Systems](https://pkp.sfu.ca/software/ojs/) **3.5** generic plugin that issues a branded
 **PDF Certificate of Publication** the moment an article becomes publicly available, and e-mails the
@@ -17,6 +17,12 @@ other OJS journals with a different logo.
 |---|---|
 | ![Dashboard](docs/screenshots/dashboard-list.png) | ![Detail](docs/screenshots/dashboard-detail.png) |
 
+Revoked certificates are marked on the public page (no reason, no article details) and in the dashboard:
+
+| Public verification of a revoked certificate | Revoked certificate in the dashboard |
+|---|---|
+| ![Revoked verification](docs/screenshots/verify-revoked.png) | ![Revoked detail](docs/screenshots/dashboard-revoked.png) |
+
 A sample certificate PDF with placeholder data is in [`docs/sample-certificate.pdf`](docs/sample-certificate.pdf).
 
 ## Features
@@ -33,7 +39,7 @@ A sample certificate PDF with placeholder data is in [`docs/sample-certificate.p
   separate verification token, integrity check on every download, append-only audit log.
 - **Stays correct over time:** unpublishing withdraws the certificate (download blocked, verification page
   hides the details); republishing restores it. Changed metadata produces a new revision and keeps the old PDFs.
-- **Editor dashboard:** search, filters, per-certificate history, resend, regenerate, bulk retry.
+- **Editor dashboard:** search, filters, per-certificate history, resend, regenerate, revoke / reinstate, bulk retry.
 - **Configurable e-mail template** with variables; values are HTML-escaped.
 
 ## Requirements
@@ -77,6 +83,7 @@ to refresh one with the new design (earlier versions are kept).
 | Mail server down | Retries (5 attempts); the certificate is not regenerated. |
 | Published metadata corrected | Flagged and a new revision generated automatically (switchable). No extra e-mail. |
 | Article unpublished | Certificate *withdrawn*: downloads blocked, verification page shows it is unavailable. |
+| Certificate revoked by an administrator | Verification page says *revoked*, download returns 410, no e-mail, no new versions; stays revoked until reinstated. |
 
 Certificate numbers look like `BIJPHGR-CERT-2026-000001` (sequential per journal and year, allocated in a
 transaction). The prefix is a setting. Numbers are not secret; download and verification links use separate
@@ -88,9 +95,9 @@ Open **Publication Certificates** in the sidebar, *Website → Plugins → Certi
 `/{journal}/bijphgrCertificates`.
 
 - **Who:** managers, site administrators and editors can view, search and download. Only managers and
-  administrators can resend or regenerate.
+  administrators can resend, regenerate, revoke or reinstate.
 - **Actions:** *Resend e-mail* (new link, old one stops working), *Regenerate certificate* (new version, no
-  e-mail), *Retry failed e-mails*, *Issue held certificates*. All are POST-only, CSRF-protected and audited.
+  e-mail), *Revoke certificate* (required reason; sticky until *Reinstate certificate*), *Retry failed e-mails*, *Issue held certificates*. All are POST-only, CSRF-protected and audited.
 - **Each certificate** shows a plain-language "What now?", every PDF version, and its activity log.
 
 ## E-mail template variables
@@ -121,7 +128,7 @@ bash scripts/build-release.sh   # writes dist/bijphgrPublicationCertificate-<ver
 ```
 
 The archive's top-level folder is `bijphgrPublicationCertificate`, which is the name OJS requires.
-To publish: bump `<release>` and `<date>` in `version.xml`, update `CHANGELOG.md`, tag (`git tag v1.2.1`),
+To publish: bump `<release>` and `<date>` in `version.xml`, update `CHANGELOG.md`, tag (`git tag v1.3.0`),
 push the tag, and attach the built archives to a GitHub release.
 
 ## Status and testing

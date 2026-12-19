@@ -1,13 +1,10 @@
-# BIJPHGR Publication Certificate for OJS
+# OJS Publication Certificate
 
 An [Open Journal Systems](https://pkp.sfu.ca/software/ojs/) **3.5** generic plugin that issues a branded
 **PDF Certificate of Publication** the moment an article becomes publicly available, and e-mails the
 corresponding author a secure download link. Each certificate carries a QR code that opens a public
 verification page. Editors manage everything from a built-in dashboard.
 
-Built for the Bloomfield International Journal of Public Health, Population and Geospatial Research
-(BIJPHGR); the journal name, numbering prefix, publisher and signatory are all settings, so it can serve
-other OJS journals with a different logo.
 
 | Certificate | Verification page |
 |---|---|
